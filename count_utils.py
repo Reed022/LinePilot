@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+
 from docx import Document
 from PySide6.QtCore import QObject, Signal
 from pathlib import Path
@@ -6,24 +8,30 @@ import time
 basedir = Path(__file__).resolve().parent
 docdir = basedir / "test"
 
+@dataclass
+class FileResult:
+    file_path: Path
+    count: int
+    lines: float
+
 class CountWorker(QObject):
     file_completed = Signal(int)
-    count_completed = Signal()
+    count_completed = Signal(list)
 
-    def __init__(self, directory, count_method="chars"):
+    def __init__(self, paths, count_method="chars"):
         super().__init__()
-        self.directory = Path(directory)
+        self.paths = [Path(p) for p in paths]
         self.count_method = count_method # "chars" or "words" TODO: retrieve from settings JSON file
 
-    def count_file(self, file_path, method="chars"):
+    def count_file(self, file_path):
         doc = Document(file_path)
 
         count = 0
 
         for para in doc.paragraphs:
-            if method == "chars":
+            if self.count_method == "chars":
                 count += len(para.text)
-            elif method == "words":
+            elif self.count_method == "words":
                 count += len(para.text.split())
 
         for table in doc.tables:
@@ -32,58 +40,52 @@ class CountWorker(QObject):
                 for cell in row.cells:
                     if cell._tc not in seen_cells:
                         seen_cells.add(cell._tc) # _tc is underlying XML element for cell, if another is merged _tc will match
-                        if method == "chars":
+                        if self.count_method == "chars":
                             count += len(cell.text)
-                        elif method == "words":
+                        elif self.count_method == "words":
                             count += len(cell.text.split())
 
         for section in doc.sections:
             header = section.header
             for para in header.paragraphs:
-                if method == "chars":
+                if self.count_method == "chars":
                     count += len(para.text)
-                elif method == "words":
+                elif self.count_method == "words":
                     count += len(para.text.split())
 
             footer = section.footer
             for para in footer.paragraphs:
-                if method == "chars":
+                if self.count_method == "chars":
                     count += len(para.text)
-                elif method == "words":
+                elif self.count_method == "words":
                     count += len(para.text.split())
 
         return count
 
-    def sweep_dir(self):
+    def sweep_open_files(self):
         open_files = []
-        for doc_file in self.directory.rglob("*.docx"):
+        for doc_file in self.paths:
             if doc_file.name.startswith("~$"): 
                 open_files.append(doc_file.name)
         return open_files
 
     def num_files(self):
         count = 0
-        for doc_file in self.directory.rglob("*.docx"): 
+        for doc_file in self.paths:
             if not doc_file.name.startswith("~$"): count += 1
         print(f"{count}")
         return count
 
     def count_list_files(self):
-        i = 0
-        for doc_file in self.directory.rglob("*.docx"):
+        results = []
+        for i, doc_file in enumerate(self.paths, start=1):
             if doc_file.name.startswith("~$"): continue # skip temporary files created by Word when a document is open
-            count = self.count_file(doc_file.resolve())
-            i += 1
+            count = self.count_file(doc_file)
+            lines = count / 63 if self.count_method == "chars" else count / 11
+            results.append(FileResult(file_path=doc_file, count=count, lines=lines))
             self.file_completed.emit(i)
-            print(f"File: {doc_file.name}")
-            print(f"Count method: {self.count_method}")
-            print(f"Total {self.count_method} count: {count}")
-            if self.count_method == "chars":
-                print(f"Line count based on characters: {(count / 63):.1f}")
-            elif self.count_method == "words":
-                print(f"Line count based on words: {(count / 11):.1f}")
-            time.sleep(1)
-        self.count_completed.emit()
+            time.sleep(1) # TODO: remove this sleep, just for visualizing progress bar
+        self.count_completed.emit(results)
 
 #print(f"Character count: {char_count}")
 #print(f"Line count based on characters: {(char_count / 63):.1f}")

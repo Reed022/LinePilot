@@ -6,9 +6,10 @@ from screens.history_menu import HistoryMenuScreen
 from screens.invoicing_menu import InvoicingMenuScreen
 
 class MainWindow(QMainWindow):
+    
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MS Word Line Count 2026")
+        self.setWindowTitle("LinePilot 0.1")
         self.resize(800, 600)
 
         # Stacked Widget
@@ -41,6 +42,9 @@ class MainWindow(QMainWindow):
         self.settings_menu_screen.exit_button.clicked.connect(self.open_main_menu_screen) # TODO: SAME^
         self.history_menu_screen.exit_button.clicked.connect(self.open_main_menu_screen) # TODO: SAME^
         self.invoicing_menu_screen.exit_button.clicked.connect(self.open_main_menu_screen) # TODO: SAME^
+
+        # Other signals
+        self.new_count_screen.count_completed.connect(self.open_main_menu_screen) # Sent when a count is completed and user clicks "Finish"
 
     def setup_menu_bar(self):
         

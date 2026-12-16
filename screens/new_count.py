@@ -1,14 +1,19 @@
-from PySide6.QtWidgets import QWidget, QGridLayout, QHBoxLayout, QVBoxLayout, QGroupBox, QLabel, QPushButton, QListWidget, QAbstractItemView, QDialog, QProgressBar
-from PySide6.QtCore import Qt, QThread, QTimer
+from PySide6.QtWidgets import QMenu, QWidget, QGridLayout, QHBoxLayout, QVBoxLayout, QGroupBox, QLabel, QPushButton, QListWidget, QAbstractItemView, QDialog, QProgressBar, QFileDialog
+from PySide6.QtCore import Qt, QThread, Signal
 import count_utils as cutils
 from pathlib import Path
 
 basedir = Path(__file__).resolve().parent
+SUPPORTED_EXTS = {".docx"} # later add support for .txt, .pdf, etc.
 
 class NewCountScreen(QWidget):
+
+    count_completed = Signal()
+
     def __init__(self):
         super().__init__()
         layout = QGridLayout()
+        self.selected_paths = [] # list[Path] of files to count
 
         # Title
         title = QLabel("New Line Count")
@@ -51,17 +56,27 @@ class NewCountScreen(QWidget):
 
         files_list = QListWidget()
         files_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        files_list.addItem("Pretend this is a file")
+        self.files_list = files_list
         # TODO: When file selection implemented, update list with new files
 
         ## File selection buttons
         add_button = QPushButton("Add...")
-        add_button.setStatusTip("Select files to add to count list")
+        add_menu = QMenu(add_button)
+        add_menu.addAction("Add Files...", self.add_files)
+        add_menu.addAction("Add Folder...", self.add_folder)
+        add_button.setMenu(add_menu)
+        add_button.setStatusTip("Select files or folders to add to count list")
+
+
         remove_button = QPushButton("Remove")
         remove_button.setStatusTip("Remove selected files from count list")
+        remove_button.clicked.connect(self.remove_selected)
+
         # TODO: Sort feature
+
         clear_button = QPushButton("Clear all")
         clear_button.setStatusTip("Clear all files in count list")
+        clear_button.clicked.connect(self.clear_selected)
 
         file_selector_buttons_layout.addWidget(add_button)
         file_selector_buttons_layout.addWidget(remove_button)
@@ -95,6 +110,7 @@ class NewCountScreen(QWidget):
         self.count_worker.moveToThread(self.count_thread) # move to thread
         self.count_worker.file_completed.connect(self.progress_window.progress.setValue) # update progress bar
         self.count_worker.count_completed.connect(self.progress_window.accept) # close dialog when finished
+        self.count_worker.count_completed.connect(self.on_count_finished) # opens completion dialog when finished
         self.count_worker.count_completed.connect(self.count_thread.quit) # quit thread when finished
         self.count_thread.started.connect(self.count_worker.count_list_files) # perform count when thread begins
         self.count_thread.finished.connect(self.count_worker.deleteLater) # delete worker and thread 
@@ -104,10 +120,28 @@ class NewCountScreen(QWidget):
         self.count_thread.start()
         self.progress_window.open()
 
+    def on_count_finished(self, results):
+        self.last_results = results
+
+        # process results # TODO: also save results into database # TODO: also button for displaying extended results (files with their individual counts)
+        count = sum(r.count for r in results)
+        lines = sum(r.lines for r in results)
+        billable_amount = lines * 0.12 # TODO: retrieve rate from settings JSON file
+
+        self.completion_window = CountCompletionScreen(self.selected_paths, count, lines, billable_amount)
+        self.completion_window.finish_button.clicked.connect(self.exit_count)
+        self.completion_window.exec()
+
+    def exit_count(self):
+        self.selected_paths.clear()
+        self.files_list.clear()
+        self.completion_window.accept()
+        self.count_completed.emit()
+
     
     def check_open_files(self):
-        self.count_worker = cutils.CountWorker(basedir.parent / "test")
-        if self.count_worker.sweep_dir() != []:
+        self.count_worker = cutils.CountWorker(self.selected_paths)
+        if self.count_worker.sweep_open_files() != []:
             # display warning dialog
             self.warning_window = OpenFilesWarning()
             self.warning_window.cancel_button.clicked.connect(lambda: self.warning_window.reject())
@@ -119,22 +153,42 @@ class NewCountScreen(QWidget):
             self.perform_count()
 
     def confirm_count(self):
-        self.confirm_window = CountConfirmationScreen()
+        self.confirm_window = CountConfirmationScreen(self.selected_paths)
         self.confirm_window.cancel_button.clicked.connect(lambda: self.confirm_window.reject())
         self.confirm_window.confirm_button.clicked.connect(lambda: self.confirm_window.accept())
         self.confirm_window.accepted.connect(self.check_open_files)
         self.confirm_window.exec()
 
-class CountReportScreen(QDialog):
-    def __init__(self):
-        super().__init__()
-        layout = QVBoxLayout()
-        label = QLabel("Count complete!")
+    def add_files(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Select Files to Count", "", "Word Documents (*.docx)")
+        self._add_paths(Path(f) for f in files)
 
-        
+    def add_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Select Folder to Count")
+        if folder:
+            found = (p for p in Path(folder).rglob("*")
+                     if p.is_file() and p.suffix.lower() in SUPPORTED_EXTS
+                     and not p.name.startswith("~$")) # ignore temp files created by Word
+            self._add_paths(found)
 
-        layout.addWidget(label)
-        self.setLayout(layout)
+    def _add_paths(self, paths):
+        existing = set(self.selected_paths)
+        for p in paths:
+            p = p.resolve()
+            if p not in existing:
+                existing.add(p)
+                self.selected_paths.append(p)
+                self.files_list.addItem(str(p))
+
+    def remove_selected(self):
+        for item in self.files_list.selectedItems():
+            self.selected_paths.remove(Path(item.text()))
+            self.files_list.takeItem(self.files_list.row(item))
+
+    def clear_selected(self):
+        self.selected_paths.clear()
+        self.files_list.clear()
+
 
 class CountProgressScreen(QDialog):
     def __init__(self, total_files):
@@ -162,6 +216,7 @@ class OpenFilesWarning(QDialog):
         # TODO: display open files in list
         buttons_layout = QHBoxLayout()
         self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setDefault(True)
         self.proceed_button = QPushButton("Proceed Anyway")
         buttons_layout.addWidget(self.cancel_button)
         buttons_layout.addWidget(self.proceed_button)
@@ -171,14 +226,14 @@ class OpenFilesWarning(QDialog):
         self.setLayout(layout)
 
 class CountConfirmationScreen(QDialog):
-    def __init__(self):
+    def __init__(self, selected_paths):
         super().__init__()
         self.setWindowTitle("Confirm Count")
         layout = QVBoxLayout()
 
         settings_display = QGroupBox("Current Count Settings")
         settings_layout = QVBoxLayout()
-        files_selected_label = QLabel("Files Selected: 0")
+        files_selected_label = QLabel(f"Files Selected: {len(selected_paths)}")
         chars_per_line_label = QLabel("Characters per line: 0")
         line_rate_label = QLabel("Line Rate: $0.00/line")
         settings_layout.addWidget(files_selected_label)
@@ -191,8 +246,8 @@ class CountConfirmationScreen(QDialog):
         files_list_layout = QVBoxLayout()
         files_list = QListWidget()
         files_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        files_list.addItem("Pretend this is a file")
-        # TODO: When file selection implemented, update list with new files
+        for path in selected_paths:
+            files_list.addItem(str(path))
         files_list_layout.addWidget(files_list)
         files_list_box.setLayout(files_list_layout)
 
@@ -203,6 +258,7 @@ class CountConfirmationScreen(QDialog):
         buttons_layout = QHBoxLayout()
         self.cancel_button = QPushButton("Cancel")
         self.confirm_button = QPushButton("Confirm")
+        self.confirm_button.setDefault(True)
         buttons_layout.addWidget(self.cancel_button)
         buttons_layout.addWidget(self.confirm_button)
 
@@ -211,4 +267,56 @@ class CountConfirmationScreen(QDialog):
         layout.addWidget(verification_label)
         layout.addWidget(changes_label)
         layout.addLayout(buttons_layout)
+        self.setLayout(layout)
+
+
+class CountCompletionScreen(QDialog):
+    def __init__(self, selected_paths, count, lines, billable_amount):
+        super().__init__()
+        self.setWindowTitle("Count Complete")
+        layout = QVBoxLayout()
+
+        # Redisplay settings
+
+        settings_display = QGroupBox("Current Count Settings")
+        settings_layout = QVBoxLayout()
+        files_selected_label = QLabel(f"Files Selected: {len(selected_paths)}")
+        chars_per_line_label = QLabel("Characters per line: 0")
+        line_rate_label = QLabel("Line Rate: $0.00/line")
+        settings_layout.addWidget(files_selected_label)
+        settings_layout.addWidget(chars_per_line_label)
+        settings_layout.addWidget(line_rate_label)
+        settings_display.setLayout(settings_layout)
+
+        completion_label = QLabel("Line count complete!")
+
+        # Results display
+
+        results_display = QGroupBox("Count Results")
+        results_layout = QVBoxLayout()
+
+        count_label = QLabel(f"Total Characters: {count}")
+        lines_label = QLabel(f"Total Lines: {lines:.1f}")
+        billable_label = QLabel(f"Billable Amount: ${billable_amount:.2f}")
+
+        results_layout.addWidget(count_label)
+        results_layout.addWidget(lines_label)
+        results_layout.addWidget(billable_label)
+        results_display.setLayout(results_layout)
+
+        # Dialog options
+
+        buttons_layout = QHBoxLayout()
+        self.extended_results_button = QPushButton("View Extended Results")
+        self.extended_results_button.setStatusTip("View a detailed list of all files counted and their individual counts")
+        self.finish_button = QPushButton("Finish")
+        self.finish_button.setDefault(True)
+        buttons_layout.addWidget(self.extended_results_button)
+        buttons_layout.addWidget(self.finish_button)
+
+        layout.addWidget(settings_display)
+        layout.addWidget(completion_label)
+        layout.addWidget(results_display)
+        layout.addLayout(buttons_layout)
+
         self.setLayout(layout)
