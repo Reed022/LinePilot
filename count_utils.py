@@ -95,8 +95,3 @@ class CountWorker(QObject):
             self.file_completed.emit(i)
             time.sleep(1) # TODO: remove this sleep, just for visualizing progress bar
         self.count_completed.emit(results)
-
-#print(f"Character count: {char_count}")
-#print(f"Line count based on characters: {(char_count / 63):.1f}")
-#print(f"Word count: {word_count}")
-#print(f"Line count based on words: {(word_count / 11):.1f}")

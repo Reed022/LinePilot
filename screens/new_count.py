@@ -259,11 +259,10 @@ class SettingsSummary(QGroupBox):
         self.items_per_line_label.setText(f"{"Characters" if settings.count_method == "chars" else "Words"} per line: {str(settings.items_per_line)}")
         self.line_rate_label.setText(f"Line Rate: ${settings.line_rate:.2f}")
 
+        rounding_scheme = "none"
         for text, r, _ in ROUNDING_SCHEMES:
             if r == settings.line_rounding_scheme:
                 rounding_scheme = text
-            else:
-                rounding_scheme = "none"
 
         self.line_rounding_scheme.setText(f"Line Rounding Scheme: {rounding_scheme}")
 
