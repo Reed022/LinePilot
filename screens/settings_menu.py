@@ -1,18 +1,28 @@
-from PySide6.QtWidgets import QWidget, QStackedWidget, QVBoxLayout, QHBoxLayout, QPushButton, QButtonGroup
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QWidget, QStackedWidget, QVBoxLayout, QHBoxLayout, QPushButton, QButtonGroup, QMessageBox
 from screens.settings_screens.count_settings import CountSettingsScreen
 from screens.settings_screens.file_settings import FileSettingsScreen
+from settings import Settings, load_settings, save_settings
+from dataclasses import replace
 
 class SettingsMenuScreen(QWidget):
-    def __init__(self):
+
+    settings_saved = Signal()
+
+    def __init__(self, settings):
         super().__init__()
+        self.settings = settings
+
         layout = QVBoxLayout()
 
         # Settings menu control buttons
         buttons = QHBoxLayout()
         save_button = QPushButton("Save")
+        save_button.clicked.connect(self.save_changes)
         self.exit_button = QPushButton("Exit to Main Menu")
         reset_button = QPushButton("Reset Changes")
         reset_button.setStatusTip("Reset to previously saved settings")
+        reset_button.clicked.connect(self.reset_settings)
 
         buttons.addStretch()
         buttons.addWidget(save_button)
@@ -51,11 +61,12 @@ class SettingsMenuScreen(QWidget):
         settings_layout.addStretch()
 
         # Configure tabs
-        count_settings = CountSettingsScreen()
-        self.settings_screens.addWidget(count_settings)
-        file_settings = FileSettingsScreen()
-        self.settings_screens.addWidget(file_settings)
-        self.settings_screens.setCurrentWidget(count_settings)
+        self.count_settings = CountSettingsScreen()
+        self.count_settings.load_from(settings)
+        self.settings_screens.addWidget(self.count_settings)
+        self.file_settings = FileSettingsScreen()
+        self.settings_screens.addWidget(self.file_settings)
+        self.settings_screens.setCurrentWidget(self.count_settings)
         count_settings_button.setChecked(True)
 
         # Main screen layout
@@ -69,3 +80,21 @@ class SettingsMenuScreen(QWidget):
 
         for button in self.tab_group.buttons():
             button.setChecked(self.tab_group.id(button) == index)
+
+    def reset_settings(self):
+        self.count_settings.load_from(self.settings)
+
+    def save_changes(self):
+        draft = replace(self.settings)
+        try:
+            self.count_settings.apply_to(draft) # add all future tab's settings too
+        except ValueError:
+            QMessageBox.warning(self, "Invalid settings", "Please check the values you entered.")
+            return
+        try:
+            save_settings(draft)
+        except OSError as e:
+            QMessageBox.critical(self, "Couldn't save settings", str(e))
+            return
+        self.settings.update_from(draft)
+        self.settings_saved.emit()

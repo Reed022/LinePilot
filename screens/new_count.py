@@ -1,7 +1,11 @@
-from PySide6.QtWidgets import QMenu, QWidget, QGridLayout, QHBoxLayout, QVBoxLayout, QGroupBox, QLabel, QPushButton, QListWidget, QAbstractItemView, QDialog, QProgressBar, QFileDialog
+from PySide6.QtWidgets import QMenu, QWidget, QGridLayout, QHBoxLayout, QVBoxLayout, QGroupBox, QLabel, QPushButton, QListWidget, QAbstractItemView, QDialog, QProgressBar, QFileDialog, QDialogButtonBox, QMessageBox
 from PySide6.QtCore import Qt, QThread, Signal
 import count_utils as cutils
 from pathlib import Path
+from dataclasses import replace
+
+from settings import Settings
+from screens.settings_screens.count_settings import CountSettingsScreen, COUNTING_SCHEMES, ROUNDING_SCHEMES
 
 basedir = Path(__file__).resolve().parent
 SUPPORTED_EXTS = {".docx"} # later add support for .txt, .pdf, etc.
@@ -10,10 +14,12 @@ class NewCountScreen(QWidget):
 
     count_completed = Signal()
 
-    def __init__(self):
+    def __init__(self, defaults: Settings):
         super().__init__()
         layout = QGridLayout()
         self.selected_paths = [] # list[Path] of files to count
+        self.defaults = defaults # shared, read-only from this screen... current saved settings
+        self.count_settings = replace(defaults) # private, working copy for this count
 
         # Title
         title = QLabel("New Line Count")
@@ -29,6 +35,7 @@ class NewCountScreen(QWidget):
         perform_count_button = QPushButton("Perform Count")
         perform_count_button.clicked.connect(self.confirm_count)
         settings_button = QPushButton("Settings")
+        settings_button.clicked.connect(self.open_count_settings)
         self.exit_button = QPushButton("Exit Count")
 
         options_layout.addWidget(perform_count_button)
@@ -38,15 +45,7 @@ class NewCountScreen(QWidget):
         options_widget.setLayout(options_layout)
 
         # Settings display
-        settings_display = QGroupBox("Current Count Settings")
-        settings_layout = QVBoxLayout()
-        files_selected_label = QLabel("Files Selected: 0")
-        chars_per_line_label = QLabel("Characters per line: 0")
-        line_rate_label = QLabel("Line Rate: $0.00/line")
-        settings_layout.addWidget(files_selected_label)
-        settings_layout.addWidget(chars_per_line_label)
-        settings_layout.addWidget(line_rate_label)
-        settings_display.setLayout(settings_layout)
+        self.settings_display = SettingsSummary()
 
         # File selection
         file_selector = QGroupBox("File Selection")
@@ -57,7 +56,6 @@ class NewCountScreen(QWidget):
         files_list = QListWidget()
         files_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.files_list = files_list
-        # TODO: When file selection implemented, update list with new files
 
         ## File selection buttons
         add_button = QPushButton("Add...")
@@ -88,16 +86,19 @@ class NewCountScreen(QWidget):
         file_selector_layout.addWidget(file_selector_buttons)
         file_selector.setLayout(file_selector_layout)
 
-
-
-
         # Set up layout
         layout.addWidget(title, 0, 0, 1, 2) # Title spans both columns
         layout.addWidget(options_widget, 1, 0)
-        layout.addWidget(settings_display, 1, 1)
+        layout.addWidget(self.settings_display, 1, 1)
         layout.addWidget(file_selector, 2, 0, 1, 2)
 
         self.setLayout(layout)
+
+    def begin_new_count(self):
+        self.count_settings = replace(self.defaults)
+        self.selected_paths.clear()
+        self.files_list.clear()
+        self.settings_display.update_from(self.count_settings, self.selected_paths)
 
     def perform_count(self):
         # Instantiate progress screen
@@ -126,13 +127,14 @@ class NewCountScreen(QWidget):
         # process results # TODO: also save results into database # TODO: also button for displaying extended results (files with their individual counts)
         count = sum(r.count for r in results)
         lines = sum(r.lines for r in results)
-        billable_amount = lines * 0.12 # TODO: retrieve rate from settings JSON file
+        billable_amount = lines * self.count_settings.line_rate
 
         self.completion_window = CountCompletionScreen(self.selected_paths, count, lines, billable_amount)
         self.completion_window.finish_button.clicked.connect(self.exit_count)
         self.completion_window.exec()
 
     def exit_count(self):
+        self.count_settings = replace(self.defaults)
         self.selected_paths.clear()
         self.files_list.clear()
         self.completion_window.accept()
@@ -140,7 +142,7 @@ class NewCountScreen(QWidget):
 
     
     def check_open_files(self):
-        self.count_worker = cutils.CountWorker(self.selected_paths)
+        self.count_worker = cutils.CountWorker(self.count_settings, self.selected_paths)
         if self.count_worker.sweep_open_files() != []:
             # display warning dialog
             self.warning_window = OpenFilesWarning()
@@ -154,6 +156,7 @@ class NewCountScreen(QWidget):
 
     def confirm_count(self):
         self.confirm_window = CountConfirmationScreen(self.selected_paths)
+        self.confirm_window.settings_display.update_from(self.count_settings, self.selected_paths)
         self.confirm_window.cancel_button.clicked.connect(lambda: self.confirm_window.reject())
         self.confirm_window.confirm_button.clicked.connect(lambda: self.confirm_window.accept())
         self.confirm_window.accepted.connect(self.check_open_files)
@@ -179,16 +182,90 @@ class NewCountScreen(QWidget):
                 existing.add(p)
                 self.selected_paths.append(p)
                 self.files_list.addItem(str(p))
+        self.settings_display.update_from(self.count_settings, self.selected_paths)
 
     def remove_selected(self):
         for item in self.files_list.selectedItems():
             self.selected_paths.remove(Path(item.text()))
             self.files_list.takeItem(self.files_list.row(item))
+            self.settings_display.update_from(self.count_settings, self.selected_paths)
 
     def clear_selected(self):
         self.selected_paths.clear()
         self.files_list.clear()
+        self.settings_display.update_from(self.count_settings, self.selected_paths)
 
+    def open_count_settings(self):
+        self.settings_screen = TempSettingsScreen(self.count_settings, self)
+        if self.settings_screen.exec(): self.settings_display.update_from(self.count_settings, self.selected_paths)
+        # when settings screen closed, apply values to settings display
+
+
+class TempSettingsScreen(QDialog):
+
+    def __init__(self, settings: Settings, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Count Settings")
+        self.settings = settings
+        layout = QVBoxLayout()
+        label = QLabel("These changes will only apply to this count!\n" \
+                        "To save changes for all future counts, use the Settings screen from the Main Menu.")
+
+        self.panel = CountSettingsScreen()
+        self.panel.load_from(settings)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout.addWidget(label)
+        layout.addWidget(self.panel)
+        layout.addWidget(buttons)
+        self.setLayout(layout)
+
+    def accept(self):
+        self.panel.apply_to(self.settings)
+        super().accept()
+
+class SettingsSummary(QGroupBox):
+    def __init__(self, title = "Current Count Settings"):
+        super().__init__(title)
+
+        settings_layout = QVBoxLayout()
+        self.files_selected_label = QLabel()
+        self.count_method_label = QLabel()
+        self.items_per_line_label = QLabel()
+        self.line_rate_label = QLabel()
+        self.line_rounding_scheme = QLabel()
+        settings_layout.addWidget(self.files_selected_label)
+        settings_layout.addWidget(self.count_method_label)
+        settings_layout.addWidget(self.items_per_line_label)
+        settings_layout.addWidget(self.line_rate_label)
+        settings_layout.addWidget(self.line_rounding_scheme)
+        self.setLayout(settings_layout)
+
+    # Settings population & updating
+
+    def update_from(self, settings: Settings, paths):
+        counting_scheme = "none"
+        for text, m, sp in COUNTING_SCHEMES:
+            if m == settings.count_method and sp == settings.include_spaces:
+                counting_scheme = text
+
+        self.files_selected_label.setText(f"Files Selected: {len(paths)}")
+        self.count_method_label.setText(f"Count Method: {counting_scheme}")
+        self.items_per_line_label.setText(f"{"Characters" if settings.count_method == "chars" else "Words"} per line: {str(settings.items_per_line)}")
+        self.line_rate_label.setText(f"Line Rate: ${settings.line_rate:.2f}")
+
+        for text, r, _ in ROUNDING_SCHEMES:
+            if r == settings.line_rounding_scheme:
+                rounding_scheme = text
+            else:
+                rounding_scheme = "none"
+
+        self.line_rounding_scheme.setText(f"Line Rounding Scheme: {rounding_scheme}")
 
 class CountProgressScreen(QDialog):
     def __init__(self, total_files):
@@ -231,15 +308,7 @@ class CountConfirmationScreen(QDialog):
         self.setWindowTitle("Confirm Count")
         layout = QVBoxLayout()
 
-        settings_display = QGroupBox("Current Count Settings")
-        settings_layout = QVBoxLayout()
-        files_selected_label = QLabel(f"Files Selected: {len(selected_paths)}")
-        chars_per_line_label = QLabel("Characters per line: 0")
-        line_rate_label = QLabel("Line Rate: $0.00/line")
-        settings_layout.addWidget(files_selected_label)
-        settings_layout.addWidget(chars_per_line_label)
-        settings_layout.addWidget(line_rate_label)
-        settings_display.setLayout(settings_layout)
+        self.settings_display = SettingsSummary()
 
         # File list
         files_list_box = QGroupBox("Selected Files")
@@ -262,7 +331,7 @@ class CountConfirmationScreen(QDialog):
         buttons_layout.addWidget(self.cancel_button)
         buttons_layout.addWidget(self.confirm_button)
 
-        layout.addWidget(settings_display)
+        layout.addWidget(self.settings_display)
         layout.addWidget(files_list_box)
         layout.addWidget(verification_label)
         layout.addWidget(changes_label)

@@ -7,7 +7,7 @@ from screens.invoicing_menu import InvoicingMenuScreen
 
 class MainWindow(QMainWindow):
     
-    def __init__(self):
+    def __init__(self, settings):
         super().__init__()
         self.setWindowTitle("LinePilot 0.1")
         self.resize(800, 600)
@@ -18,8 +18,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.screen_stack)
 
         self.main_menu_screen = MainMenuScreen()
-        self.new_count_screen = NewCountScreen()
-        self.settings_menu_screen = SettingsMenuScreen()
+        self.new_count_screen = NewCountScreen(settings)
+        self.settings_menu_screen = SettingsMenuScreen(settings)
         self.history_menu_screen = HistoryMenuScreen()
         self.invoicing_menu_screen = InvoicingMenuScreen()
         self.screen_stack.addWidget(self.main_menu_screen)
@@ -65,6 +65,7 @@ class MainWindow(QMainWindow):
         self.set_menu_bar_visibility(False)
 
     def open_new_count_screen(self):
+        self.new_count_screen.begin_new_count() # Ensures file selections and settings are reset
         self.screen_stack.setCurrentWidget(self.new_count_screen)
         self.set_menu_bar_visibility(True)
 
@@ -75,6 +76,7 @@ class MainWindow(QMainWindow):
     def open_settings_menu_screen(self):
         self.screen_stack.setCurrentWidget(self.settings_menu_screen)
         self.set_menu_bar_visibility(True)
+        self.settings_menu_screen.reset_settings()
 
     def open_invoicing_menu_screen(self):
         self.screen_stack.setCurrentWidget(self.invoicing_menu_screen)

@@ -3,7 +3,10 @@ from dataclasses import dataclass
 from docx import Document
 from PySide6.QtCore import QObject, Signal
 from pathlib import Path
+from settings import Settings
 import time
+from decimal import Decimal, ROUND_HALF_UP
+from math import floor, ceil
 
 basedir = Path(__file__).resolve().parent
 docdir = basedir / "test"
@@ -18,10 +21,10 @@ class CountWorker(QObject):
     file_completed = Signal(int)
     count_completed = Signal(list)
 
-    def __init__(self, paths, count_method="chars"):
+    def __init__(self, settings: Settings, paths: list):
         super().__init__()
         self.paths = [Path(p) for p in paths]
-        self.count_method = count_method # "chars" or "words" TODO: retrieve from settings JSON file
+        self.settings = settings
 
     def count_file(self, file_path):
         doc = Document(file_path)
@@ -29,10 +32,7 @@ class CountWorker(QObject):
         count = 0
 
         for para in doc.paragraphs:
-            if self.count_method == "chars":
-                count += len(para.text)
-            elif self.count_method == "words":
-                count += len(para.text.split())
+            count += self.count_text(para.text)
 
         for table in doc.tables:
             seen_cells = set() # handles merged cells writing only unique cells
@@ -40,27 +40,36 @@ class CountWorker(QObject):
                 for cell in row.cells:
                     if cell._tc not in seen_cells:
                         seen_cells.add(cell._tc) # _tc is underlying XML element for cell, if another is merged _tc will match
-                        if self.count_method == "chars":
-                            count += len(cell.text)
-                        elif self.count_method == "words":
-                            count += len(cell.text.split())
+                        count += self.count_text(cell.text)
 
         for section in doc.sections:
             header = section.header
             for para in header.paragraphs:
-                if self.count_method == "chars":
-                    count += len(para.text)
-                elif self.count_method == "words":
-                    count += len(para.text.split())
+                count += self.count_text(para.text)
 
             footer = section.footer
             for para in footer.paragraphs:
-                if self.count_method == "chars":
-                    count += len(para.text)
-                elif self.count_method == "words":
-                    count += len(para.text.split())
+                count += self.count_text(para.text)
 
         return count
+
+    def count_text(self, text: str) -> int:
+        if self.settings.count_method == "chars":
+            return len(text) if self.settings.include_spaces else len("".join(text.strip().split()))
+        else:
+            return len(text.split())
+
+    def round_lines(self, lines) -> float:
+        match self.settings.line_rounding_scheme:
+            case "none":
+                return lines
+            case "standard":
+                return float(Decimal(str(lines)).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+            case "down":
+                return floor(lines)
+            case "up":
+                return ceil(lines)
+
 
     def sweep_open_files(self):
         open_files = []
@@ -78,10 +87,10 @@ class CountWorker(QObject):
 
     def count_list_files(self):
         results = []
-        for i, doc_file in enumerate(self.paths, start=1):
+        for i, doc_file in enumerate(self.paths, start=1): # TODO: add .doc support - NECESSARY FOR 1.0 LAUNCH. Use doc2txt-antiword
             if doc_file.name.startswith("~$"): continue # skip temporary files created by Word when a document is open
             count = self.count_file(doc_file)
-            lines = count / 63 if self.count_method == "chars" else count / 11
+            lines = self.round_lines(count / self.settings.items_per_line)
             results.append(FileResult(file_path=doc_file, count=count, lines=lines))
             self.file_completed.emit(i)
             time.sleep(1) # TODO: remove this sleep, just for visualizing progress bar
