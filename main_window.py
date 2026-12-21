@@ -4,11 +4,14 @@ from screens.new_count import NewCountScreen
 from screens.settings_menu import SettingsMenuScreen
 from screens.history_menu import HistoryMenuScreen
 from screens.invoicing_menu import InvoicingMenuScreen
+from settings import load_settings
 
 class MainWindow(QMainWindow):
     
     def __init__(self, settings):
         super().__init__()
+        self.settings = settings
+
         self.setWindowTitle("LinePilot 0.1")
         self.resize(800, 600)
 
@@ -45,6 +48,7 @@ class MainWindow(QMainWindow):
 
         # Other signals
         self.new_count_screen.count_completed.connect(self.open_main_menu_screen) # Sent when a count is completed and user clicks "Finish"
+        self.settings_menu_screen.settings_saved.connect(self.reload_settings) # Reloads settings when settings saved
 
     def setup_menu_bar(self):
         
@@ -81,3 +85,7 @@ class MainWindow(QMainWindow):
     def open_invoicing_menu_screen(self):
         self.screen_stack.setCurrentWidget(self.invoicing_menu_screen)
         self.set_menu_bar_visibility(True)
+
+    def reload_settings(self):
+        self.settings.update_from(load_settings())
+        self.new_count_screen.reload_settings(self.settings)

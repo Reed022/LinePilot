@@ -1,6 +1,7 @@
-from PySide6.QtWidgets import QMenu, QWidget, QGridLayout, QHBoxLayout, QVBoxLayout, QGroupBox, QLabel, QPushButton, QListWidget, QAbstractItemView, QDialog, QProgressBar, QFileDialog, QDialogButtonBox, QMessageBox
+from PySide6.QtWidgets import QMenu, QWidget, QGridLayout, QHBoxLayout, QVBoxLayout, QGroupBox, QLabel, QPushButton, QListWidget, QAbstractItemView, QDialog, QProgressBar, QFileDialog, QDialogButtonBox, QTableWidget, QTableWidgetItem, QStyledItemDelegate, QHeaderView, QApplication, QMessageBox, QFormLayout
 from PySide6.QtCore import Qt, QThread, Signal
 import count_utils as cutils
+from count_utils import get_total_results
 from pathlib import Path
 from dataclasses import replace
 
@@ -45,7 +46,7 @@ class NewCountScreen(QWidget):
         options_widget.setLayout(options_layout)
 
         # Settings display
-        self.settings_display = SettingsSummary()
+        self.settings_display = SettingsSummary(self.count_settings)
 
         # File selection
         file_selector = QGroupBox("File Selection")
@@ -95,10 +96,15 @@ class NewCountScreen(QWidget):
         self.setLayout(layout)
 
     def begin_new_count(self):
-        self.count_settings = replace(self.defaults)
+        self.count_settings.update_from(self.defaults)
         self.selected_paths.clear()
         self.files_list.clear()
-        self.settings_display.update_from(self.count_settings, self.selected_paths)
+        self.settings_display.update_from(self.selected_paths)
+
+    def reload_settings(self, settings: Settings):
+        self.defaults.update_from(settings)
+        self.count_settings.update_from(self.defaults)
+        self.settings_display.update_from(self.selected_paths)
 
     def perform_count(self):
         # Instantiate progress screen
@@ -122,19 +128,17 @@ class NewCountScreen(QWidget):
         self.progress_window.open()
 
     def on_count_finished(self, results):
-        self.last_results = results
 
         # process results # TODO: also save results into database # TODO: also button for displaying extended results (files with their individual counts)
-        count = sum(r.count for r in results)
-        lines = sum(r.lines for r in results)
-        billable_amount = lines * self.count_settings.line_rate
+        total_results = get_total_results(results, self.count_settings.line_rate)
 
-        self.completion_window = CountCompletionScreen(self.selected_paths, count, lines, billable_amount)
+        self.completion_window = CountCompletionScreen(self.selected_paths, results, self.count_settings)
+        self.completion_window.settings_display.update_from(self.selected_paths)
         self.completion_window.finish_button.clicked.connect(self.exit_count)
         self.completion_window.exec()
 
     def exit_count(self):
-        self.count_settings = replace(self.defaults)
+        self.count_settings.update_from(self.defaults)
         self.selected_paths.clear()
         self.files_list.clear()
         self.completion_window.accept()
@@ -155,8 +159,8 @@ class NewCountScreen(QWidget):
             self.perform_count()
 
     def confirm_count(self):
-        self.confirm_window = CountConfirmationScreen(self.selected_paths)
-        self.confirm_window.settings_display.update_from(self.count_settings, self.selected_paths)
+        self.confirm_window = CountConfirmationScreen(self.count_settings, self.selected_paths)
+        self.confirm_window.settings_display.update_from(self.selected_paths)
         self.confirm_window.cancel_button.clicked.connect(lambda: self.confirm_window.reject())
         self.confirm_window.confirm_button.clicked.connect(lambda: self.confirm_window.accept())
         self.confirm_window.accepted.connect(self.check_open_files)
@@ -182,22 +186,22 @@ class NewCountScreen(QWidget):
                 existing.add(p)
                 self.selected_paths.append(p)
                 self.files_list.addItem(str(p))
-        self.settings_display.update_from(self.count_settings, self.selected_paths)
+        self.settings_display.update_from(self.selected_paths)
 
     def remove_selected(self):
         for item in self.files_list.selectedItems():
             self.selected_paths.remove(Path(item.text()))
             self.files_list.takeItem(self.files_list.row(item))
-            self.settings_display.update_from(self.count_settings, self.selected_paths)
+            self.settings_display.update_from(self.selected_paths)
 
     def clear_selected(self):
         self.selected_paths.clear()
         self.files_list.clear()
-        self.settings_display.update_from(self.count_settings, self.selected_paths)
+        self.settings_display.update_from(self.selected_paths)
 
     def open_count_settings(self):
         self.settings_screen = TempSettingsScreen(self.count_settings, self)
-        if self.settings_screen.exec(): self.settings_display.update_from(self.count_settings, self.selected_paths)
+        if self.settings_screen.exec(): self.settings_display.update_from(self.selected_paths)
         # when settings screen closed, apply values to settings display
 
 
@@ -230,41 +234,48 @@ class TempSettingsScreen(QDialog):
         super().accept()
 
 class SettingsSummary(QGroupBox):
-    def __init__(self, title = "Current Count Settings"):
+    def __init__(self, settings: Settings, title = "Current Count Settings"):
         super().__init__(title)
+        self.settings = settings
 
-        settings_layout = QVBoxLayout()
+        form = QFormLayout()
+
         self.files_selected_label = QLabel()
         self.count_method_label = QLabel()
+        self.items_per_line_title = QLabel()
         self.items_per_line_label = QLabel()
         self.line_rate_label = QLabel()
         self.line_rounding_scheme = QLabel()
-        settings_layout.addWidget(self.files_selected_label)
-        settings_layout.addWidget(self.count_method_label)
-        settings_layout.addWidget(self.items_per_line_label)
-        settings_layout.addWidget(self.line_rate_label)
-        settings_layout.addWidget(self.line_rounding_scheme)
-        self.setLayout(settings_layout)
+
+        form.addRow("Files Selected:", self.files_selected_label)
+        form.addRow("Counting Method:", self.count_method_label)
+        form.addRow(self.items_per_line_title, self.items_per_line_label)
+        form.addRow("Line Rate:", self.line_rate_label)
+        form.addRow("Line Rounding Scheme:", self.line_rounding_scheme)
+
+        self.setLayout(form)
 
     # Settings population & updating
 
-    def update_from(self, settings: Settings, paths):
+    def update_from(self, paths):
         counting_scheme = "none"
         for text, m, sp in COUNTING_SCHEMES:
-            if m == settings.count_method and sp == settings.include_spaces:
+            if m == self.settings.count_method and sp == self.settings.include_spaces:
                 counting_scheme = text
 
-        self.files_selected_label.setText(f"Files Selected: {len(paths)}")
-        self.count_method_label.setText(f"Count Method: {counting_scheme}")
-        self.items_per_line_label.setText(f"{"Characters" if settings.count_method == "chars" else "Words"} per line: {str(settings.items_per_line)}")
-        self.line_rate_label.setText(f"Line Rate: ${settings.line_rate:.2f}")
+        self.files_selected_label.setText(f"{len(paths)}")
+        self.count_method_label.setText(f"{counting_scheme}")
+        unit = "Characters" if self.settings.count_method == "chars" else "Words"
+        self.items_per_line_title.setText(f"{unit} per line:")
+        self.items_per_line_label.setText(f"{str(self.settings.items_per_line)}")
+        self.line_rate_label.setText(f"${self.settings.line_rate:.2f}/line")
 
         rounding_scheme = "none"
         for text, r, _ in ROUNDING_SCHEMES:
-            if r == settings.line_rounding_scheme:
+            if r == self.settings.line_rounding_scheme:
                 rounding_scheme = text
 
-        self.line_rounding_scheme.setText(f"Line Rounding Scheme: {rounding_scheme}")
+        self.line_rounding_scheme.setText(rounding_scheme)
 
 class CountProgressScreen(QDialog):
     def __init__(self, total_files):
@@ -275,8 +286,6 @@ class CountProgressScreen(QDialog):
         self.progress.resize(100, 20)
         self.progress.setRange(0, total_files)
         self.progress.setValue(0)
-        
-
 
         layout.addWidget(label)
         layout.addWidget(self.progress)
@@ -302,12 +311,13 @@ class OpenFilesWarning(QDialog):
         self.setLayout(layout)
 
 class CountConfirmationScreen(QDialog):
-    def __init__(self, selected_paths):
+    def __init__(self, settings, selected_paths):
         super().__init__()
         self.setWindowTitle("Confirm Count")
+        self.resize(560, 480)
         layout = QVBoxLayout()
 
-        self.settings_display = SettingsSummary()
+        self.settings_display = SettingsSummary(settings)
 
         # File list
         files_list_box = QGroupBox("Selected Files")
@@ -338,38 +348,42 @@ class CountConfirmationScreen(QDialog):
         self.setLayout(layout)
 
 
-class CountCompletionScreen(QDialog):
-    def __init__(self, selected_paths, count, lines, billable_amount):
+class ResultsSummary(QFormLayout):
+    def __init__(self, results, settings):
         super().__init__()
+
+        total_results = get_total_results(results, settings.line_rate)
+
+        count_label = QLabel(f"{total_results.count:,}")
+        lines_label = QLabel(f"{total_results.lines:.1f}")
+        billable_label = QLabel(f"{total_results.billable_amount:.2f}")
+
+        self.addRow(f"Total {"Characters" if settings.count_method == "chars" else "Words"}:", count_label)
+        self.addRow("Total Lines:", lines_label)
+        self.addRow("Billable Amount:", billable_label)
+
+
+class CountCompletionScreen(QDialog):
+    def __init__(self, selected_paths, results, settings):
+        super().__init__()
+        self.results = results
+        self.selected_paths = selected_paths
+        self.settings = settings
+
         self.setWindowTitle("Count Complete")
+        self.setMinimumWidth(420)
         layout = QVBoxLayout()
 
         # Redisplay settings
 
-        settings_display = QGroupBox("Current Count Settings")
-        settings_layout = QVBoxLayout()
-        files_selected_label = QLabel(f"Files Selected: {len(selected_paths)}")
-        chars_per_line_label = QLabel("Characters per line: 0")
-        line_rate_label = QLabel("Line Rate: $0.00/line")
-        settings_layout.addWidget(files_selected_label)
-        settings_layout.addWidget(chars_per_line_label)
-        settings_layout.addWidget(line_rate_label)
-        settings_display.setLayout(settings_layout)
+        self.settings_display = SettingsSummary(settings)
 
         completion_label = QLabel("Line count complete!")
 
         # Results display
 
         results_display = QGroupBox("Count Results")
-        results_layout = QVBoxLayout()
-
-        count_label = QLabel(f"Total Characters: {count}")
-        lines_label = QLabel(f"Total Lines: {lines:.1f}")
-        billable_label = QLabel(f"Billable Amount: ${billable_amount:.2f}")
-
-        results_layout.addWidget(count_label)
-        results_layout.addWidget(lines_label)
-        results_layout.addWidget(billable_label)
+        results_layout = ResultsSummary(results, self.settings)
         results_display.setLayout(results_layout)
 
         # Dialog options
@@ -377,14 +391,129 @@ class CountCompletionScreen(QDialog):
         buttons_layout = QHBoxLayout()
         self.extended_results_button = QPushButton("View Extended Results")
         self.extended_results_button.setStatusTip("View a detailed list of all files counted and their individual counts")
+        self.extended_results_button.clicked.connect(self.open_extended_results)
         self.finish_button = QPushButton("Finish")
         self.finish_button.setDefault(True)
         buttons_layout.addWidget(self.extended_results_button)
         buttons_layout.addWidget(self.finish_button)
 
-        layout.addWidget(settings_display)
+        layout.addWidget(self.settings_display)
         layout.addWidget(completion_label)
         layout.addWidget(results_display)
         layout.addLayout(buttons_layout)
 
         self.setLayout(layout)
+
+    def open_extended_results(self):
+        self.extended_results_window = ExtendedResultsScreen(self.results, self.settings, self)
+        self.extended_results_window.settings_summary.update_from(self.selected_paths)
+        self.extended_results_window.finish_button.clicked.connect(self.extended_results_window.accept)
+        self.extended_results_window.copy_data_button.clicked.connect(self.copy_extended_data)
+        self.extended_results_window.exec()
+
+    # TODO: Implement options on menu for: Include Header, Trim File Path (Only show name), Show Count, Show Lines, Show Billable Amount
+    def copy_extended_data(self):
+        rows = []
+        #columns = ["File", "Count", "Lines"]
+        #if include_header:
+        #    rows.append("\t".join(columns))
+        for r in self.results:
+            rows.append("\t".join([r.file_path.name, f"{r.lines:.1f}"]))
+        QApplication.clipboard().setText("\n".join(rows))
+        QMessageBox.information(self, "Copied", "Extended results successfully copied to clipboard!")
+        
+class ExtendedResultsScreen(QDialog):
+    def __init__(self, results, settings, parent=None):
+        super().__init__(parent)
+
+        self.setWindowTitle("Extended Count Results")
+        self.resize(900, 600)
+        self.setMinimumSize(640, 400)
+        self.setSizeGripEnabled(True)
+        layout = QVBoxLayout()
+
+        title = QLabel("View the results of each file's line count.")
+
+        summary = QHBoxLayout()
+        results_summary = ResultsSummary(results, settings)
+        self.settings_summary = SettingsSummary(settings)
+        summary.addLayout(results_summary)
+        summary.addWidget(self.settings_summary)
+
+
+        file_summary_box = QGroupBox("Extended Count Data")
+        file_summary_layout = QVBoxLayout()
+        data_list = QTableWidget(len(results), 4)
+        data_list.setHorizontalHeaderLabels(["File Path", "Count", "Lines", "Billable Amount"])
+        data_list.verticalHeader().setVisible(False)
+        data_list.verticalHeader().setDefaultSectionSize(24)
+        data_list.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        data_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        data_list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        data_list.setShowGrid(False)
+        header = data_list.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col in (1, 2, 3):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+
+        data_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        data_list.setWordWrap(False)
+
+        # Create delegates to ensure formatting of floats in columns 2 and 3
+        float_delegate = FloatFormatDelegate(fmt="{:.1f}", parent=data_list)
+        dollar_delegate = FloatFormatDelegate(fmt="{:.2f}", parent=data_list)
+        data_list.setItemDelegateForColumn(2, float_delegate)
+        data_list.setItemDelegateForColumn(3, dollar_delegate)
+
+        # Iterate through a list of FileResult objects and fill in the tabular list.
+        # FileResult contains: file_path: Path, count: int, lines: float
+        data_list.setSortingEnabled(False)
+        for row, r in enumerate(results):
+            path_item = QTableWidgetItem(str(r.file_path))
+
+            count_item = QTableWidgetItem()
+            count_item.setData(Qt.ItemDataRole.DisplayRole, int(r.count))
+            count_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+            line_item = QTableWidgetItem()
+            line_item.setData(Qt.ItemDataRole.DisplayRole, float(r.lines))
+            line_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+            billable_amount = float(r.lines * settings.line_rate)
+            billable_item = QTableWidgetItem()
+            billable_item.setData(Qt.ItemDataRole.DisplayRole, billable_amount)
+            billable_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+            data_list.setItem(row, 0, path_item)
+            data_list.setItem(row, 1, count_item)
+            data_list.setItem(row, 2, line_item)
+            data_list.setItem(row, 3, billable_item)
+        data_list.setSortingEnabled(True)
+
+        file_summary_layout.addWidget(data_list)
+        file_summary_box.setLayout(file_summary_layout)
+
+        buttons_layout = QHBoxLayout()
+        self.copy_data_button = QPushButton("Copy Extended Results")
+        self.copy_data_button.setToolTip("Copy per-file results in tabular format")
+        self.finish_button = QPushButton("Finish")
+        self.finish_button.setDefault(True)
+        buttons_layout.addWidget(self.copy_data_button)
+        buttons_layout.addWidget(self.finish_button)
+
+        layout.addWidget(title)
+        layout.addLayout(summary)
+        layout.addWidget(file_summary_box)
+        layout.addLayout(buttons_layout)
+        self.setLayout(layout)
+
+class FloatFormatDelegate(QStyledItemDelegate):
+    def __init__(self, fmt: str = "{:.2f}", parent=None):
+        super().__init__(parent)
+        self.fmt = fmt
+
+    def displayText(self, value, locale):
+        if isinstance(value, (int, float)):
+            return self.fmt.format(value)
+        return super().displayText(value, locale)

@@ -17,6 +17,12 @@ class FileResult:
     count: int
     lines: float
 
+@dataclass
+class CountResult:
+    count: int
+    lines: float
+    billable_amount: float
+
 class CountWorker(QObject):
     file_completed = Signal(int)
     count_completed = Signal(list)
@@ -93,5 +99,11 @@ class CountWorker(QObject):
             lines = self.round_lines(count / self.settings.items_per_line)
             results.append(FileResult(file_path=doc_file, count=count, lines=lines))
             self.file_completed.emit(i)
-            time.sleep(1) # TODO: remove this sleep, just for visualizing progress bar
         self.count_completed.emit(results)
+
+def get_total_results(results: list[FileResult], line_rate: float) -> CountResult:
+        count = sum(r.count for r in results)
+        lines = sum(r.lines for r in results)
+        billable_amount = lines * line_rate
+
+        return CountResult(count, lines, billable_amount)
